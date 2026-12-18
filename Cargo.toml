@@ -10,6 +10,7 @@ members = [
     "crates/gpui_platform_linux",
     "crates/gpui_platform_macos",
     "crates/gpui_platform_web",
+    "crates/gpui_platform_winit",
     "crates/gpui_platform_windows",
     "crates/gpui_renderer_d3d11",
     "crates/gpui_renderer_metal",

@@ -61,6 +61,10 @@ pub fn web_init() {
 
 /// Returns the default [`Platform`] for the current OS.
 pub fn current_platform(headless: bool) -> Rc<dyn Platform> {
+    #[cfg(all(feature = "winit", not(target_family = "wasm")))]
+    if !headless {
+        return Rc::new(gpui_platform_winit::WinitPlatform::new());
+    }
     cfg_select! {
         target_os = "ios" => gpui_platform_ios::current_platform(headless),
         target_os = "macos" => Rc::new(gpui_platform_macos::MacPlatform::new(headless)),

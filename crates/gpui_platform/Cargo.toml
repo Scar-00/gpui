@@ -20,6 +20,8 @@ test = false
 doctest = false
 
 [features]
+winit = ["dep:gpui_platform_winit"]
+custom-gpu = ["winit"]
 default = ["multithreaded", "image"]
 image = ["gpui/image"]
 # Threads in the browser: needs a nightly toolchain and a cross-origin-isolated
@@ -86,6 +88,10 @@ required-features = ["bench-support"]
 name = "realistic_ui"
 harness = false
 required-features = ["bench-support"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies.gpui_platform_winit]
+path = "../gpui_platform_winit"
+optional = true
 
 [dependencies]
 anyhow.workspace = true
