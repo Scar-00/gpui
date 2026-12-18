@@ -60,10 +60,11 @@ impl ExternalTextures {
     }
 }
 /// A reusable offscreen render target suitable for GPUI.
+#[derive(Clone)]
 pub struct WgpuRenderTarget {
     texture: Arc<wgpu::Texture>,
     view: Arc<wgpu::TextureView>,
-    device: Arc<wgpu::Device>,
+    pub(crate) device: Arc<wgpu::Device>,
     size: gpui::Size<gpui::DevicePixels>,
     format: wgpu::TextureFormat,
 }
@@ -180,4 +181,76 @@ fn create_render_target_texture(
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use crate::{BlendMode, Filter, GradientFill, WgpuEffects, WgpuHeadlessRenderer};
+    use gpui::{
+        ContentMask, PlatformHeadlessRenderer, PolychromeSprite, Scene, linear_color_stop, rgb,
+        size,
+    };
+    #[test]
+    fn ordered_effects_composite_through_atlas() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let atlas = renderer.sprite_atlas();
+        let atlas = (atlas.as_ref() as &dyn std::any::Any)
+            .downcast_ref::<WgpuAtlas>()
+            .unwrap();
+        let ctx = WgpuContextHandle(atlas.context.borrow().clone().unwrap());
+        let effects = WgpuEffects::new(&ctx);
+        let dimensions = size(DevicePixels(32), DevicePixels(16));
+        let blank = WgpuRenderTarget::new(&ctx, dimensions);
+        let red = Filter::Fill(GradientFill::linear(
+            90.,
+            [linear_color_stop(rgb(0xff0000), 0.)],
+        ));
+        let base = effects.apply(&blank, &[red], None)?;
+        let mask = GradientFill::linear(
+            90.,
+            [
+                linear_color_stop(gpui::transparent_black(), 0.),
+                linear_color_stop(gpui::white(), 1.),
+            ],
+        );
+        let result = effects.apply(
+            &base,
+            &[
+                Filter::Brightness(0.5),
+                Filter::Invert(1.),
+                Filter::Mask(mask),
+            ],
+            Some((&base, BlendMode::Difference)),
+        )?;
+        let texture_id = atlas.external.borrow_mut().register(&result.view);
+        let bounds = Bounds::new(Point::default(), size(32.0.into(), 16.0.into()));
+        let mut scene = Scene::default();
+        scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            opacity: 1.,
+            grayscale: false.into(),
+            corner_radii: Default::default(),
+            tile: AtlasTile {
+                texture_id,
+                tile_id: TileId(0),
+                padding: 0,
+                bounds: Bounds::new(Point::default(), dimensions),
+            },
+        });
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, dimensions)?;
+        let left = image.pixels()[0];
+        let right = image.pixels()[31];
+        assert!(
+            left[2] > 245 && left[0] < 10 && right[0] > 245 && right[2].abs_diff(128) < 6,
+            "{left:?} {right:?}"
+        );
+        drop(result);
+        assert!(atlas.get_texture_info(texture_id).is_none());
+        Ok(())
+    }
 }

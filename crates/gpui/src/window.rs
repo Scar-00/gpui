@@ -5770,10 +5770,18 @@ impl Window {
         self.invalidator.debug_assert_paint();
         let bounds = self.snap_bounds(bounds);
         let content_mask = self.snapped_content_mask();
-        if bounds.intersect(&content_mask.bounds).is_empty() { return; }
+        if bounds.intersect(&content_mask.bounds).is_empty() {
+            return;
+        }
         self.rendered_frame.insert_primitive(PolychromeSprite {
-            order: 0, pad: 0, grayscale: false.into(), bounds, content_mask,
-            corner_radii: Corners::default(), tile, opacity: self.element_opacity(),
+            order: 0,
+            pad: 0,
+            grayscale: false.into(),
+            bounds,
+            content_mask,
+            corner_radii: Corners::default(),
+            tile,
+            opacity: self.element_opacity(),
         });
     }
 

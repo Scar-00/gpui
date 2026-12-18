@@ -309,7 +309,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    pub fn run() {
+    pub(super) fn run() {
         env_logger::init();
         application().run(|cx: &mut App| {
             cx.open_window(
