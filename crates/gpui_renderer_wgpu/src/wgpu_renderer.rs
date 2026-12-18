@@ -1415,10 +1415,35 @@ impl WgpuRendererCore {
             );
             let input = crate::WgpuRenderTarget::with_format(&context, size, self.target_format);
             self.render_frame(child, input.view(), size, wgpu::Color::TRANSPARENT, None)?;
+            let capture = if group.backdrop.is_empty() && group.blend == crate::BlendMode::Normal {
+                None
+            } else {
+                let target =
+                    crate::WgpuRenderTarget::with_format(&context, size, self.target_format);
+                self.atlas.before_frame();
+                self.record_frame(
+                    scene,
+                    target.view(),
+                    size,
+                    clear_color,
+                    None,
+                    Some(group.id),
+                )?;
+                Some(target)
+            };
             let effects = self
                 .effects
                 .get_or_insert_with(|| crate::WgpuEffects::new(&context));
-            let output = effects.run(&input, &group.filters, None, Some(group.region))?;
+            let background = capture
+                .as_ref()
+                .map(|target| effects.run(target, &group.backdrop, None, Some(group.region)))
+                .transpose()?;
+            let output = effects.run(
+                &input,
+                &group.filters,
+                background.as_ref().map(|target| (target, group.blend)),
+                Some(group.region),
+            )?;
             self.atlas
                 .external
                 .borrow_mut()
@@ -1448,7 +1473,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, size, clear_color, queries)
+        self.record_frame(scene, target_view, size, clear_color, queries, None)
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1462,6 +1487,7 @@ impl WgpuRendererCore {
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
+        stop: Option<AtlasTextureId>,
     ) -> Result<()> {
         let mut instance_offset = 0;
         let instance_bindings = self
@@ -1554,6 +1580,14 @@ impl WgpuRendererCore {
             let mut quad_cursor: u32 = 0;
             let mut path_tile_cursor = 0;
             for batch in scene.batches() {
+                if let PrimitiveBatch::PolychromeSprites {
+                    texture_id,
+                    range: _,
+                } = &batch
+                    && Some(*texture_id) == stop
+                {
+                    break;
+                }
                 // Quad shaders assign each quad its own depth.
                 // In every other batch type, the depth is fixed to the position of the quad cursor.
                 let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {

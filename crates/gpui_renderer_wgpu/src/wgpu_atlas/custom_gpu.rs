@@ -341,6 +341,8 @@ mod tests {
             std::rc::Rc::new(crate::effects::Group {
                 id,
                 region: [8., 0., 16., 16.],
+                backdrop: vec![],
+                blend: Default::default(),
                 filters: vec![Filter::Fill(
                     GradientFill::linear(90., stops).color_space(gpui::ColorSpace::Srgb),
                 )],
@@ -372,6 +374,62 @@ mod tests {
                 p[8],
                 p[23]
             );
+        }
+        Ok(())
+    }
+    #[test]
+    fn backdrop_recaptures_changed_parent_on_replay() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let atlas = renderer.sprite_atlas();
+        let atlas = (atlas.as_ref() as &dyn std::any::Any)
+            .downcast_ref::<WgpuAtlas>()
+            .unwrap();
+        let id = atlas.external.borrow_mut().reserve();
+        let dimensions = size(DevicePixels(32), DevicePixels(16));
+        let bounds = Bounds::new(Point::default(), size(32.0.into(), 16.0.into()));
+        let mut scene = Scene::default();
+        for (color, expected) in [(gpui::white(), 0), (gpui::black(), 255)] {
+            scene.clear();
+            scene.insert_primitive(gpui::Quad {
+                order: 0,
+                bounds,
+                content_mask: ContentMask { bounds },
+                border_style: gpui::BorderStyle::Solid,
+                background: color.into(),
+                border_color: gpui::transparent_black(),
+                corner_radii: Default::default(),
+                border_widths: Default::default(),
+            });
+            scene.isolated.push((
+                Scene::default(),
+                std::rc::Rc::new(crate::effects::Group {
+                    id,
+                    region: [8., 0., 16., 16.],
+                    filters: vec![],
+                    backdrop: vec![Filter::Invert(1.)],
+                    blend: Default::default(),
+                }),
+            ));
+            scene.insert_primitive(PolychromeSprite {
+                order: 0,
+                pad: 0,
+                bounds,
+                content_mask: ContentMask { bounds },
+                opacity: 1.,
+                grayscale: false.into(),
+                corner_radii: Default::default(),
+                tile: AtlasTile {
+                    texture_id: id,
+                    tile_id: TileId(0),
+                    padding: 0,
+                    bounds: Bounds::new(Point::default(), dimensions),
+                },
+            });
+            scene.finish();
+
+            let image = renderer.render_scene_to_image(&scene, dimensions)?;
+            assert_eq!(image.pixels()[7][0], 255 - expected);
+            assert_eq!(image.pixels()[8][0], expected);
         }
         Ok(())
     }

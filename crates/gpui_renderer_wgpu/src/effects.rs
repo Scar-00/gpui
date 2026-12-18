@@ -489,6 +489,7 @@ impl WgpuEffects {
         }
         if let Some((dst, mode)) = backdrop {
             params[1][0] = mode as u32 as f32;
+            params[1][1] = if region.is_some() { 1. } else { 0. };
             current = draw(&current, dst, &params);
         }
         self.context.queue().submit([encoder.finish()]);
@@ -505,16 +506,31 @@ pub(crate) struct Group {
     pub id: AtlasTextureId,
     pub region: [f32; 4],
     pub filters: Vec<Filter>,
+    pub backdrop: Vec<Filter>,
+    pub blend: BlendMode,
 }
 
 /// Isolate the child and apply filters in paint order. Other renderers draw the child unchanged.
 pub fn filtered(child: impl IntoElement, filters: impl IntoIterator<Item = Filter>) -> Filtered {
     Filtered {
         child: child.into_any_element(),
+        backdrop: vec![],
         filters: filters.into_iter().collect(),
     }
 }
+/// Filter the already painted scene behind a child on wgpu.
+pub fn backdrop_filtered(
+    child: impl IntoElement,
+    filters: impl IntoIterator<Item = Filter>,
+) -> Filtered {
+    Filtered {
+        child: child.into_any_element(),
+        filters: vec![],
+        backdrop: filters.into_iter().collect(),
+    }
+}
 pub struct Filtered {
+    backdrop: Vec<Filter>,
     child: AnyElement,
     filters: Vec<Filter>,
 }
@@ -562,7 +578,7 @@ impl Element for Filtered {
         else {
             return self.child.paint(window, cx);
         };
-        if self.filters.is_empty() {
+        if self.filters.is_empty() && self.backdrop.is_empty() {
             return self.child.paint(window, cx);
         }
         let id = atlas.external.borrow_mut().reserve();
@@ -572,6 +588,8 @@ impl Element for Filtered {
         let group = Group {
             id,
             region,
+            backdrop: std::mem::take(&mut self.backdrop),
+            blend: BlendMode::Normal,
             filters: std::mem::take(&mut self.filters),
         };
         let size = window.viewport_size();

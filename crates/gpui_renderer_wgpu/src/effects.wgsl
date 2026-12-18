@@ -118,6 +118,7 @@ fn read_pixel(p:vec2<i32>) -> vec4<f32> {
     }
     let src=read_pixel(p);
     var dst=textureLoad(backdrop,p,0);
+    if mode<=4u && params.options.y==1. && (any(position.xy<params.bounds.xy) || any(position.xy>=params.bounds.xy+params.bounds.zw)) {return color;}
     if mode==11u {
         let q=p-vec2<i32>(round(params.options.zw));
         var a=0.0;
