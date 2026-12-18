@@ -65,7 +65,8 @@ fn gradient_fill(position: vec2<f32>) -> vec4<f32> {
     // Dither only at the final target conversion; stop data stays full precision.
     var hash = u32(position.x) * 1664525u + u32(position.y) * 1013904223u;
     hash = (hash ^ (hash >> 16u)) * 2246822519u;
-    let dither = (f32(hash & 255u) / 255.0 - 0.5) / 255.0;
+    // A flat endpoint has no interpolation bands. Keep it constant under grain.
+    let dither = select(0.0, (f32(hash & 255u) / 255.0 - 0.5) / 255.0, left != right);
     return vec4<f32>(clamp(rgb + dither,vec3<f32>(0.0),vec3<f32>(1.0))*interpolated.a,interpolated.a);
 }
 
