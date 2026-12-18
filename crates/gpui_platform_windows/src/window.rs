@@ -905,7 +905,7 @@ impl WindowResources {
         );
 
         let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
+            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP)
         } else {
             let mut dwstyle = WS_SYSMENU;
 
@@ -926,9 +926,9 @@ impl WindowResources {
                 WS_EX_APPWINDOW
             };
 
-            (dwexstyle, dwstyle)
+            (dwexstyle, dwstyle | WS_CAPTION)
         };
-        let dwstyle = dwstyle | WS_CAPTION | WS_CLIPSIBLINGS;
+        let dwstyle = dwstyle | WS_CLIPSIBLINGS;
         dwexstyle |= WS_EX_WINDOWEDGE;
         if graphics.uses_direct_composition() {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
@@ -3242,6 +3242,8 @@ mod tests {
                     let _ = SetActiveWindow(hwnd);
                 }
                 let popup = open_on_private_desktop(cx, WindowKind::PopUp).await?;
+                let style = super::get_window_long(popup, super::GWL_STYLE) as u32;
+                anyhow::ensure!(style & super::WS_POPUP.0 != 0 && style & super::WS_CAPTION.0 == 0);
                 let popup_window = registry.get(popup).unwrap();
                 let popup = popup_window.handle;
                 anyhow::ensure!(platform.active_window() == Some(owner.handle));
