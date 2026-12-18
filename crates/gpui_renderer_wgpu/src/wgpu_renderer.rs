@@ -3250,4 +3250,37 @@ mod tests {
             })
         );
     }
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn thin_diagonal_border_covers_difference_of_circles() -> anyhow::Result<()> {
+        use gpui::{DevicePixels, PlatformHeadlessRenderer, Scene, size};
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        let bounds = Bounds::new(Point::default(), size(16.0.into(), 16.0.into()));
+        scene.insert_primitive(Quad {
+            order: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            border_style: BorderStyle::Solid,
+            background: gpui::transparent_black().into(),
+            border_color: gpui::white(),
+            corner_radii: Corners::all(8.0.into()),
+            border_widths: Edges::all(0.25.into()),
+        });
+        scene.finish();
+        let image =
+            renderer.render_scene_to_image(&scene, size(DevicePixels(16), DevicePixels(16)))?;
+        // Supersample a diagonal pixel against the annulus, independent of the shader.
+        let mut hits = 0;
+        for x in 0..100 {
+            for y in 0..100 {
+                let radius = (5.995 - x as f32 / 100.).hypot(5.995 - y as f32 / 100.);
+                hits += usize::from((7.75..8.).contains(&radius));
+            }
+        }
+        let expected = (hits * 255 / 10000) as u8;
+        let actual = image.pixels()[34][2];
+        assert!(actual.abs_diff(expected) < 5, "{actual} vs {expected}");
+        Ok(())
+    }
 }

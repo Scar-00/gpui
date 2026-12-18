@@ -616,6 +616,17 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     return out;
 }
 
+// Integrate a locally straight edge over the square pixel footprint.
+fn oriented_edge_coverage(distance: f32, normal: vec2<f32>) -> f32 {
+    let major = max(max(abs(normal.x), abs(normal.y)), 0.00001);
+    let minor = min(abs(normal.x), abs(normal.y));
+    let central = saturate(0.5 - distance / major);
+    let width = max(0.5 * (major + minor) - abs(distance), 0.0);
+    let tail = width * width / max(2.0 * major * minor, 0.00001);
+    return select(select(tail, 1.0 - tail, distance < 0.0), central,
+                  abs(distance) <= 0.5 * (major - minor));
+}
+
 @fragment
 fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     if ((input.quad_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
@@ -736,7 +747,10 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     let border_sdf = max(inner_sdf, outer_sdf);
 
     var color = background;
-    if (border_sdf < antialias_threshold) {
+    let v = max(corner_center_to_point, vec2<f32>(0.0));
+    let normal = select(vec2<f32>(1.0, 0.0), v / max(length(v), 0.00001), length(v) > 0.0);
+    let outer = oriented_edge_coverage(outer_sdf, normal);
+    if (border_sdf < 0.7071068 && any(border > vec2<f32>(0.0))) {
         var border_color = input.border_color;
 
         // Dashed border logic when border_style == 1
@@ -933,11 +947,13 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
             }
         }
 
-        border_color.a *= saturate(antialias_threshold - inner_sdf);
+        // Subtract inner coverage before applying the outer clip exactly once.
+        let inner = oriented_edge_coverage(inner_sdf, normal);
+        border_color.a *= saturate((outer + inner - 1.0) / max(outer, 0.00001));
         color = over(background, border_color);
     }
 
-    return blend_color(color, saturate(antialias_threshold - outer_sdf));
+    return blend_color(color, outer);
 }
 
 // Returns the dash velocity of a corner given the dash velocity of the two
