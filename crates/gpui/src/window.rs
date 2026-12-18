@@ -5760,6 +5760,23 @@ impl Window {
         Ok(())
     }
 
+    /// The atlas used to composite this window's sprites.
+    pub fn sprite_atlas(&self) -> &dyn PlatformAtlas {
+        self.sprite_atlas.as_ref()
+    }
+
+    /// Composite a tile supplied by this window's atlas during paint.
+    pub fn paint_atlas_tile(&mut self, bounds: Bounds<Pixels>, tile: AtlasTile) {
+        self.invalidator.debug_assert_paint();
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        if bounds.intersect(&content_mask.bounds).is_empty() { return; }
+        self.rendered_frame.insert_primitive(PolychromeSprite {
+            order: 0, pad: 0, grayscale: false.into(), bounds, content_mask,
+            corner_radii: Corners::default(), tile, opacity: self.element_opacity(),
+        });
+    }
+
     /// Paint an image into the scene for the next frame at the current z-index.
     /// This method will panic if the frame_index is not valid
     ///

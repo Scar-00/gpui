@@ -2117,7 +2117,7 @@ pub struct AtlasEntry {
 }
 
 #[expect(missing_docs)]
-pub trait PlatformAtlas {
+pub trait PlatformAtlas: std::any::Any {
     /// Maximum supported tile width or height, in device pixels.
     fn max_texture_dimension(&self) -> DevicePixels {
         DevicePixels(i32::MAX)

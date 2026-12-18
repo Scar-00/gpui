@@ -15,6 +15,8 @@ use std::{
 };
 
 use crate::WgpuContext;
+mod custom_gpu;
+pub use custom_gpu::*;
 
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
     width: DevicePixels(1024),
@@ -48,6 +50,8 @@ struct ReclaimPollState {
 }
 
 pub struct WgpuAtlas {
+    context: RefCell<Option<WgpuContext>>,
+    external: RefCell<custom_gpu::ExternalTextures>,
     state: RefCell<AtlasState<WgpuAtlasTextures>>,
     glyphs_invalidated: AtlasInvalidationFlag,
 }
@@ -108,15 +112,19 @@ impl WgpuAtlas {
         WgpuAtlas {
             state: RefCell::new(state),
             glyphs_invalidated,
+            context: RefCell::default(),
+            external: RefCell::default(),
         }
     }
 
     pub fn from_context(context: &WgpuContext) -> Self {
-        Self::new(
+        let atlas = Self::new(
             context.device.clone(),
             context.queue.clone(),
             context.color_texture_format(),
-        )
+        );
+        atlas.context.replace(Some(context.clone()));
+        atlas
     }
 
     pub fn before_frame(&self) {
@@ -236,6 +244,9 @@ impl WgpuAtlas {
     /// those sprites rather than assume the texture exists.
     pub fn get_texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
         let state = self.state.borrow();
+        if id.index >= 1 << 31 {
+            return self.external.borrow().get(id);
+        }
         let texture = state.backend.storage.get(id)?;
         Some(WgpuTextureInfo {
             view: texture.view.clone(),
@@ -256,6 +267,8 @@ impl WgpuAtlas {
     /// Handles device lost by clearing all textures and cached tiles.
     /// The atlas will lazily recreate textures as needed on subsequent frames.
     pub fn handle_device_lost(&self, context: &WgpuContext) {
+        self.context.replace(Some(context.clone()));
+        self.external.borrow_mut().views.clear();
         self.state.borrow_mut().clear(|textures| {
             textures.device = context.device.clone();
             textures.queue = context.queue.clone();
