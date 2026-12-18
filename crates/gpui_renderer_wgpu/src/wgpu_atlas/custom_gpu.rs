@@ -61,14 +61,14 @@ impl ExternalTextures {
         id
     }
 
+    /// Effect groups reserve an id on every paint, so wrap within the upper half. An id is
+    /// only reused after 2^31 later reservations, long after any scene that recorded it.
     pub(crate) fn reserve(&mut self) -> AtlasTextureId {
         let id = AtlasTextureId {
-            index: (1u32 << 31)
-                .checked_add(self.next)
-                .expect("external texture ids exhausted"),
+            index: (1u32 << 31) | self.next,
             kind: AtlasTextureKind::Polychrome,
         };
-        self.next += 1;
+        self.next = self.next.wrapping_add(1) & !(1u32 << 31);
         id
     }
     pub(super) fn get(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
