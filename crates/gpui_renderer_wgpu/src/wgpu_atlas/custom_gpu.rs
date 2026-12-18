@@ -341,6 +341,8 @@ mod tests {
             std::rc::Rc::new(crate::effects::Group {
                 id,
                 region: [8., 0., 16., 16.],
+                corner_radii: [0.; 4],
+                opacity: 1.,
                 backdrop: vec![],
                 blend: Default::default(),
                 filters: vec![Filter::Fill(
@@ -405,6 +407,8 @@ mod tests {
                 std::rc::Rc::new(crate::effects::Group {
                     id,
                     region: [8., 0., 16., 16.],
+                    corner_radii: [0.; 4],
+                    opacity: 1.,
                     filters: vec![],
                     backdrop: vec![Filter::Invert(1.)],
                     blend: Default::default(),

@@ -1,0 +1,1 @@
+gpui: Add CSS-style filters, backdrop filters, masks, blend modes, and radial, conic and noise fills to `Styled` elements on wgpu. Backdrop filters capture earlier paint each frame, including inside cached views.

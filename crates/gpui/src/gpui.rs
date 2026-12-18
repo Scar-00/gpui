@@ -40,6 +40,7 @@ mod assets;
 mod atlas;
 mod color;
 mod easing;
+mod effects;
 mod element;
 mod elements;
 mod executor;
@@ -159,6 +160,7 @@ pub use color::{
 pub use easing::{
     bounce, ease_in_out, ease_out_quint, heartbeat, linear, pulsating_between, quadratic,
 };
+pub use effects::*;
 pub use element::{
     AnyElement, Drawable, Element, Empty, GlobalElementId, IntoElement, ParentElement, Render,
     RenderOnce,

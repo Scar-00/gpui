@@ -1,7 +1,10 @@
 struct Parameters {
     bounds: vec4<f32>,
-    // mode, mask kind (0 none, 1 solid, 2 linear, 3 radial, 4 conic), angle, unused
+    // mode, mode argument, angle or seed, mask kind or cell size
+    // Composites (modes 0-4) take 0 full, 1 rounded backdrop clip or 2 blend-only as argument;
+    // a backdrop clip takes its opacity third.
     options: vec4<f32>,
+    // Gradient center, stop count and color space, or backdrop clip radii.
     center: vec4<f32>,
     rows: array<vec4<f32>,4>,
     bias: vec4<f32>,
@@ -96,10 +99,12 @@ fn read_pixel(p:vec2<i32>) -> vec4<f32> {
         let m=mat4x4<f32>(params.rows[0],params.rows[1],params.rows[2],params.rows[3]);
         return color*m+params.bias;
     }
-    if mode==8u {
-        let cell = vec2<u32>(position.xy / params.options.w);
+    if mode==8u || mode==14u {
+        let origin=select(vec2<f32>(0.),params.bounds.xy,mode==14u);
+        let cell = vec2<u32>((position.xy-origin) / params.options.w);
         var hash=cell.x*1664525u+cell.y*1013904223u+bitcast<u32>(params.options.z);
         hash=(hash^(hash>>16u))*2246822519u;
+        if mode==14u {return vec4<f32>(color.rgb,color.a*f32(hash&65535u)/65535.0);}
         let noise=(f32(hash&65535u)/65535.0-0.5)*params.options.y;
         return vec4<f32>(color.rgb+noise,color.a);
     }
@@ -118,7 +123,6 @@ fn read_pixel(p:vec2<i32>) -> vec4<f32> {
     }
     let src=read_pixel(p);
     var dst=textureLoad(backdrop,p,0);
-    if mode<=4u && params.options.y==1. && (any(position.xy<params.bounds.xy) || any(position.xy>=params.bounds.xy+params.bounds.zw)) {return color;}
     if mode==11u {
         let q=p-vec2<i32>(round(params.options.zw));
         var a=0.0;
@@ -136,8 +140,25 @@ fn read_pixel(p:vec2<i32>) -> vec4<f32> {
         case 4u: { blended = abs(d - s); }
         default: {}
     }
+    // A blend-only group is drawn source-over this backdrop afterwards, so mix the blend result
+    // into the source by backdrop alpha and keep the source coverage.
+    if mode<=4u && params.options.y==2. {
+        return vec4<f32>(s*(1.0-dst.a)+blended*dst.a,src.a);
+    }
     // Premultiplied source-over, including transparent backdrop contributions.
     let rgb = src.rgb * (1.0 - dst.a) + src.a * dst.a * blended + dst.rgb * (1.0 - src.a);
     let alpha=src.a+dst.a*(1.0-src.a);
-    return vec4<f32>(rgb/max(alpha,0.00001),alpha);
+    var result=vec4<f32>(rgb,alpha);
+    // A filtered backdrop replaces earlier paint only inside the rounded element bounds.
+    if mode<=4u && params.options.y==1. {
+        let half=params.bounds.zw*0.5;
+        let q=position.xy-params.bounds.xy-half;
+        let radii=params.center;
+        var radius=select(select(radii.w,radii.z,q.x>0.0),select(radii.x,radii.y,q.x>0.0),q.y<0.0);
+        radius=min(radius,min(half.x,half.y));
+        let d=abs(q)-half+radius;
+        let distance=length(max(d,vec2<f32>(0.0)))+min(max(d.x,d.y),0.0)-radius;
+        result=mix(src,result,clamp(0.5-distance,0.0,1.0)*params.options.z);
+    }
+    return vec4<f32>(result.rgb/max(result.a,0.00001),result.a);
 }

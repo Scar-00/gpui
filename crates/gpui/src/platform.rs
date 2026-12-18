@@ -2118,6 +2118,10 @@ pub struct AtlasEntry {
 
 #[expect(missing_docs)]
 pub trait PlatformAtlas: std::any::Any {
+    /// Reserve a temporary sprite for a renderer supporting effect groups.
+    fn reserve_effect(&self) -> Option<crate::AtlasTextureId> {
+        None
+    }
     /// Maximum supported tile width or height, in device pixels.
     fn max_texture_dimension(&self) -> DevicePixels {
         DevicePixels(i32::MAX)

@@ -287,6 +287,9 @@ impl WgpuAtlas {
 }
 
 impl PlatformAtlas for WgpuAtlas {
+    fn reserve_effect(&self) -> Option<gpui::AtlasTextureId> {
+        Some(self.external.borrow_mut().reserve())
+    }
     fn get_or_insert_svg_with(
         &self,
         key: gpui::RenderSvgParams,

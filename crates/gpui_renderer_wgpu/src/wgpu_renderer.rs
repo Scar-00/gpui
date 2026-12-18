@@ -1413,6 +1413,15 @@ impl WgpuRendererCore {
                     .clone()
                     .context("missing atlas context")?,
             );
+            // A clipped-out sprite never samples the group, and capturing up to it would
+            // render the whole scene.
+            if !scene
+                .polychrome_sprites
+                .iter()
+                .any(|sprite| sprite.tile.texture_id == group.id)
+            {
+                continue;
+            }
             let input = crate::WgpuRenderTarget::with_format(&context, size, self.target_format);
             self.render_frame(child, input.view(), size, wgpu::Color::TRANSPARENT, None)?;
             let capture = if group.backdrop.is_empty() && group.blend == crate::BlendMode::Normal {
@@ -1438,10 +1447,20 @@ impl WgpuRendererCore {
                 .as_ref()
                 .map(|target| effects.run(target, &group.backdrop, None, Some(group.region)))
                 .transpose()?;
+            let composite = if group.backdrop.is_empty() {
+                crate::effects::Composite::Blend
+            } else {
+                crate::effects::Composite::Clip {
+                    corner_radii: group.corner_radii,
+                    opacity: group.opacity,
+                }
+            };
             let output = effects.run(
                 &input,
                 &group.filters,
-                background.as_ref().map(|target| (target, group.blend)),
+                background
+                    .as_ref()
+                    .map(|target| (target, group.blend, composite)),
                 Some(group.region),
             )?;
             self.atlas

@@ -20,6 +20,37 @@ impl Style {
         cx: &mut App,
         continuation: impl FnOnce(&mut Window, &mut App),
     ) {
+        let filters = self.filter.as_deref().unwrap_or_default();
+        let backdrop = self.backdrop_filter.as_deref().unwrap_or_default();
+        let blend = self.mix_blend_mode.unwrap_or_default();
+        if (!filters.is_empty() || !backdrop.is_empty() || blend != crate::BlendMode::Normal)
+            && let Some(id) = window.sprite_atlas().reserve_effect()
+        {
+            let corner_radii = self
+                .corner_radii
+                .to_pixels(window.rem_size())
+                .clamp_radii_for_quad_size(bounds.size);
+            window.paint_effect(
+                id,
+                bounds,
+                corner_radii,
+                filters.to_vec(),
+                backdrop.to_vec(),
+                blend,
+                |window| self.paint_content(bounds, window, cx, continuation),
+            );
+        } else {
+            self.paint_content(bounds, window, cx, continuation);
+        }
+    }
+
+    fn paint_content(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        continuation: impl FnOnce(&mut Window, &mut App),
+    ) {
         #[cfg(debug_assertions)]
         if self.debug_below {
             cx.set_global(DebugBelow)
@@ -38,6 +69,36 @@ impl Style {
 
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 
+        let effect_fill = match &self.background {
+            Some(Fill::Gradient(gradient)) => {
+                Some((crate::white(), crate::Filter::Fill(gradient.clone())))
+            }
+            Some(Fill::Noise {
+                color,
+                grain_size,
+                seed,
+            }) => Some((
+                *color,
+                crate::Filter::Noise {
+                    grain_size: *grain_size,
+                    seed: *seed,
+                },
+            )),
+            Some(Fill::Color(_)) | None => None,
+        };
+        if let Some((color, filter)) = effect_fill
+            && let Some(id) = window.sprite_atlas().reserve_effect()
+        {
+            window.paint_effect(
+                id,
+                bounds,
+                corner_radii,
+                vec![filter],
+                vec![],
+                Default::default(),
+                |window| window.paint_quad(crate::fill(bounds, color).corner_radii(corner_radii)),
+            );
+        }
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {
             let mut border_color = match background_color {

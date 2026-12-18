@@ -291,6 +291,12 @@ pub struct Style {
 
     /// The opacity of this element
     pub opacity: Option<f32>,
+    /// Effects applied to this subtree on wgpu.
+    pub filter: Option<Vec<crate::Filter>>,
+    /// Effects applied to earlier paint behind this element on wgpu.
+    pub backdrop_filter: Option<Vec<crate::Filter>>,
+    /// How to composite the filtered subtree.
+    pub mix_blend_mode: Option<crate::BlendMode>,
 
     /// The grid columns of this element
     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
@@ -718,6 +724,9 @@ impl Default for Style {
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
+            filter: None,
+            backdrop_filter: None,
+            mix_blend_mode: None,
             grid_rows: None,
             grid_cols: None,
             grid_location: None,
@@ -733,6 +742,17 @@ impl Default for Style {
 /// The kinds of fill that can be applied to a shape.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum Fill {
+    /// A full precision wgpu gradient.
+    Gradient(crate::GradientFill),
+    /// A seeded opacity pattern, in device pixels.
+    Noise {
+        /// Tint and maximum opacity.
+        color: Hsla,
+        /// Cell size in device pixels.
+        grain_size: f32,
+        /// Pattern seed.
+        seed: u32,
+    },
     /// A solid color fill.
     Color(Background),
 }
@@ -744,6 +764,12 @@ impl Fill {
     pub fn color(&self) -> Option<Background> {
         match self {
             Fill::Color(color) => Some(*color),
+            Fill::Gradient(_)
+            | Fill::Noise {
+                color: _,
+                grain_size: _,
+                seed: _,
+            } => None,
         }
     }
 }
