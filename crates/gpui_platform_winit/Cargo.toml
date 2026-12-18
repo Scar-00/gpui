@@ -34,11 +34,13 @@ raw-window-handle.workspace = true
 async-process.workspace = true
 uuid = { workspace = true, features = ["v5"] }
 smallvec.workspace = true
+gpui_util.workspace = true
 winit = "0.30.13"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
+image = { workspace = true, features = ["png"] }
 arboard = { version = "3.6", optional = true, default-features = false, features = [
-  "wayland-data-control",
+  "wayland-data-control", "image-data",
 ] }
 open = "5.2.0"
 rfd = { version = "0.17", optional = true }
@@ -47,9 +49,47 @@ rfd = { version = "0.17", optional = true }
 # winit enables both display protocols. Keep the PlatformWindow trait in sync
 # even when applications also depend on a native Linux backend.
 gpui = { workspace = true, features = ["x11", "wayland"] }
+# The same keyring, portals and login manager as the native Linux backend.
+ashpd.workspace = true
+oo7 = { workspace = true, features = ["async-std", "native_crypto"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation"] }
+windows = { workspace = true, features = [
+  "Foundation",
+  "UI_ViewManagement",
+  "Win32_Foundation",
+  "Win32_Security_Credentials",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Controls",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+# Native menus. Linux has no GTK window to attach them to, matching the native backends.
+muda = { version = "0.22.3", default-features = false }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+accesskit.workspace = true
+accesskit_winit = "0.34.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+gpui_platform_apple.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSWindowTabGroup"] }
+objc2-foundation = { workspace = true, features = ["NSNotification", "NSOperation", "NSUserDefaults"] }
 
 [dev-dependencies]
 bytemuck.workspace = true

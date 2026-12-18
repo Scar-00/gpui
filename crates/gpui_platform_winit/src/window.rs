@@ -45,7 +45,13 @@ const MULTI_CLICK_DISTANCE: f32 = 4.0;
 pub struct WinitWindow(Rc<WindowInner>);
 
 pub(crate) struct WindowInner {
-    handle: AnyWindowHandle,
+    /// Normal windows show the menu bar when the platform enables them.
+    #[cfg(target_os = "windows")]
+    pub(crate) wants_menu_bar: bool,
+    grabbing: bool,
+    pub(crate) handle: AnyWindowHandle,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    adapter: RefCell<Option<accesskit_winit::Adapter>>,
     platform: Weak<PlatformInner>,
     callbacks: RefCell<Callbacks>,
     // Declared before `window` so the GPU surface is destroyed before the
@@ -99,6 +105,28 @@ struct Callbacks {
     hit_test_window_control: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
     close: Option<Box<dyn FnOnce()>>,
     appearance_changed: Option<Box<dyn FnMut()>>,
+    #[cfg(target_os = "macos")]
+    move_tab_to_new_window: Option<Box<dyn FnMut()>>,
+    #[cfg(target_os = "macos")]
+    merge_all_windows: Option<Box<dyn FnMut()>>,
+    #[cfg(target_os = "macos")]
+    select_next_tab: Option<Box<dyn FnMut()>>,
+    #[cfg(target_os = "macos")]
+    select_previous_tab: Option<Box<dyn FnMut()>>,
+    #[cfg(target_os = "macos")]
+    toggle_tab_bar: Option<Box<dyn FnMut()>>,
+}
+
+/// A window tab command AppKit sent to a window, from the Window menu or its
+/// tab bar.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TabCommand {
+    MoveToNewWindow,
+    MergeAllWindows,
+    SelectNext,
+    SelectPrevious,
+    ToggleTabBar,
 }
 
 /// The handles wgpu needs to create surfaces for a window.
@@ -139,7 +167,97 @@ impl WinitWindow {
         event_loop: &ActiveEventLoop,
         platform: &Rc<PlatformInner>,
     ) -> Result<Self> {
-        let attributes = window_attributes(&params)?;
+        let mut attributes = window_attributes(&params)?;
+        let mut grabbing = false;
+        #[cfg(target_os = "macos")]
+        let mut owner = None;
+        if let WindowKind::AnchoredPopup(options) = &params.kind {
+            let parent = platform
+                .live_windows()
+                .into_iter()
+                .find(|w| w.handle == options.parent)
+                .context("popup parent is closed")?;
+            if matches!(
+                parent.window.window_handle()?.as_raw(),
+                RawWindowHandle::Wayland(_)
+            ) {
+                return Err(PopupNotSupportedError.into());
+            }
+            grabbing = options.grab;
+            let scale = parent.window.scale_factor();
+            let origin = parent.window.inner_position()?;
+            let monitor = parent.window.current_monitor();
+            let size = params.window_bounds.get_bounds().size;
+            use gpui::popup::{
+                PopupAnchor as A, PopupConstraintAdjustment as C, PopupGravity as G,
+            };
+            let (ax, ay) = match options.anchor {
+                A::Center => (0.5, 0.5),
+                A::Top => (0.5, 0.),
+                A::Bottom => (0.5, 1.),
+                A::Left => (0., 0.5),
+                A::Right => (1., 0.5),
+                A::TopLeft => (0., 0.),
+                A::BottomLeft => (0., 1.),
+                A::TopRight => (1., 0.),
+                A::BottomRight => (1., 1.),
+            };
+            let (gx, gy) = match options.gravity {
+                G::Center => (0.5, 0.5),
+                G::Top => (0.5, 1.),
+                G::Bottom => (0.5, 0.),
+                G::Left => (1., 0.5),
+                G::Right => (0., 0.5),
+                G::TopLeft => (1., 1.),
+                G::BottomLeft => (1., 0.),
+                G::TopRight => (0., 1.),
+                G::BottomRight => (0., 0.),
+            };
+            let rect = options.anchor_rect;
+            let flags = options.constraint_adjustment;
+            let (x, width) = popup_axis(
+                origin.x,
+                scale,
+                (rect.origin.x, rect.size.width, ax),
+                (size.width, gx, options.offset.x),
+                monitor.as_ref().map(|m| (m.position().x, m.size().width)),
+                [C::FLIP_X, C::SLIDE_X, C::RESIZE_X].map(|f| flags.contains(f)),
+            );
+            let (y, height) = popup_axis(
+                origin.y,
+                scale,
+                (rect.origin.y, rect.size.height, ay),
+                (size.height, gy, options.offset.y),
+                monitor.as_ref().map(|m| (m.position().y, m.size().height)),
+                [C::FLIP_Y, C::SLIDE_Y, C::RESIZE_Y].map(|f| flags.contains(f)),
+            );
+            attributes = attributes
+                .with_position(winit::dpi::PhysicalPosition::new(x, y))
+                .with_inner_size(PhysicalSize::new(width, height))
+                .with_active(grabbing)
+                .with_resizable(false);
+            #[cfg(target_os = "windows")]
+            {
+                use winit::platform::windows::WindowAttributesExtWindows as _;
+                attributes = attributes
+                    .with_owner_window(parent.hwnd().context("missing owner HWND")?)
+                    .with_skip_taskbar(true);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                owner = parent.ns_window();
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            {
+                use winit::platform::x11::{WindowAttributesExtX11 as _, WindowType};
+                attributes = attributes
+                    .with_override_redirect(!grabbing)
+                    .with_x11_window_type(vec![WindowType::PopupMenu]);
+            }
+        }
+        // AccessKit subclasses the native window before its first show.
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        let attributes = attributes.with_visible(false);
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -172,7 +290,12 @@ impl WinitWindow {
             .unwrap_or_default();
 
         let inner = Rc::new(WindowInner {
+            #[cfg(target_os = "windows")]
+            wants_menu_bar: matches!(params.kind, WindowKind::Normal),
+            grabbing,
             handle,
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            adapter: RefCell::default(),
             platform: Rc::downgrade(platform),
             callbacks: RefCell::default(),
             state: RefCell::new(WindowState {
@@ -199,7 +322,26 @@ impl WinitWindow {
             }),
             window,
         });
+        #[cfg(target_os = "macos")]
+        if let (Some(owner), Some(child)) = (owner, inner.ns_window()) {
+            // SAFETY: distinct retained AppKit windows, created on this main thread.
+            unsafe {
+                owner.addChildWindow_ordered(&child, objc2_app_kit::NSWindowOrderingMode::Above);
+            }
+        }
         platform.register_window(inner.window.id(), &inner);
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if params.show {
+            let weak = Rc::downgrade(&inner);
+            platform
+                .foreground_executor
+                .spawn(async move {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.window.set_visible(true);
+                    }
+                })
+                .detach();
+        }
         inner.window.request_redraw();
         Ok(Self(inner))
     }
@@ -227,6 +369,14 @@ fn window_attributes(params: &WindowParams) -> Result<winit::window::WindowAttri
         .with_visible(params.show)
         .with_active(params.focus);
 
+    #[cfg(target_os = "macos")]
+    if let Some(id) = &params.tabbing_identifier {
+        use winit::platform::macos::WindowAttributesExtMacOS as _;
+        attributes = attributes.with_tabbing_identifier(id);
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(true, mtm);
+        }
+    }
     match params.window_bounds {
         WindowBounds::Windowed(_) => {}
         WindowBounds::Maximized(_) => attributes = attributes.with_maximized(true),
@@ -275,7 +425,7 @@ fn window_attributes(params: &WindowParams) -> Result<winit::window::WindowAttri
         WindowKind::Floating => {
             attributes = attributes.with_window_level(WindowLevel::AlwaysOnTop);
         }
-        WindowKind::AnchoredPopup(_) => return Err(PopupNotSupportedError.into()),
+        WindowKind::AnchoredPopup(_) => attributes = attributes.with_decorations(false),
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         WindowKind::LayerShell(_) => anyhow::bail!("winit does not expose layer-shell windows"),
     }
@@ -326,6 +476,48 @@ fn device_size(size: PhysicalSize<u32>) -> Size<DevicePixels> {
 }
 
 impl WindowInner {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn ns_window(&self) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+        let RawWindowHandle::AppKit(raw) = self.window.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        // SAFETY: the live winit window owns the NSView. WindowInner is main-thread only.
+        let view = unsafe { raw.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+        view.window()
+    }
+    #[cfg(target_os = "windows")]
+    pub(crate) fn hwnd(&self) -> Option<isize> {
+        match self.window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+            _ => None,
+        }
+    }
+    /// Runs the application's callback for a tab command on the foreground
+    /// executor, after AppKit has handled the command.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn defer_tab_command(self: &Rc<Self>, command: TabCommand) {
+        let Some(platform) = self.platform.upgrade() else {
+            return;
+        };
+        let window = Rc::downgrade(self);
+        platform
+            .foreground_executor
+            .spawn(async move {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                let slot: fn(&mut Callbacks) -> &mut Option<Box<dyn FnMut()>> = match command {
+                    TabCommand::MoveToNewWindow => |c| &mut c.move_tab_to_new_window,
+                    TabCommand::MergeAllWindows => |c| &mut c.merge_all_windows,
+                    TabCommand::SelectNext => |c| &mut c.select_next_tab,
+                    TabCommand::SelectPrevious => |c| &mut c.select_previous_tab,
+                    TabCommand::ToggleTabBar => |c| &mut c.toggle_tab_bar,
+                };
+                window.with_callback(slot, |callback| callback());
+            })
+            .detach();
+    }
+
     /// Takes the callback out of its slot while it runs, so it can call back
     /// into the window (or replace itself) without a `RefCell` conflict.
     fn with_callback<T: ?Sized, R>(
@@ -396,6 +588,10 @@ impl WindowInner {
     }
 
     pub(crate) fn handle_event(&self, event: WindowEvent) {
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if let Some(adapter) = self.adapter.borrow_mut().as_mut() {
+            adapter.process_event(&self.window, &event);
+        }
         match event {
             WindowEvent::RedrawRequested => {
                 let force_render = mem::take(&mut self.state.borrow_mut().force_render);
@@ -448,8 +644,19 @@ impl WindowInner {
                 self.with_callback(|callbacks| &mut callbacks.moved, |callback| callback());
             }
             WindowEvent::CloseRequested => self.request_close(),
+            // Windows destroys owned popups with their owner without asking.
+            WindowEvent::Destroyed => {
+                let close = self.callbacks.borrow_mut().close.take();
+                if let Some(close) = close {
+                    close();
+                }
+            }
             WindowEvent::Focused(active) => {
                 self.state.borrow_mut().active = active;
+                if !active && self.grabbing {
+                    self.request_close();
+                    return;
+                }
                 if let Some(platform) = self.platform.upgrade() {
                     if active {
                         platform.active_window.set(Some(self.handle));
@@ -481,6 +688,14 @@ impl WindowInner {
                 is_synthetic,
                 ..
             } => {
+                if self.grabbing
+                    && event.state.is_pressed()
+                    && event.logical_key
+                        == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+                {
+                    self.request_close();
+                    return;
+                }
                 if is_synthetic {
                     return;
                 }
@@ -795,6 +1010,9 @@ impl WindowInner {
     }
 
     fn system_appearance(&self) -> WindowAppearance {
+        if let Some(appearance) = self.platform.upgrade().and_then(|p| p.appearance.get()) {
+            return appearance;
+        }
         match self.window.theme() {
             Some(theme) => appearance(Some(theme)),
             None => self
@@ -820,6 +1038,56 @@ impl HasDisplayHandle for WinitWindow {
 }
 
 impl PlatformWindow for WinitWindow {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        struct Activate(Box<dyn Fn() -> Option<accesskit::TreeUpdate> + Send>);
+        impl accesskit::ActivationHandler for Activate {
+            fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+                (self.0)()
+            }
+        }
+        struct Act(Box<dyn Fn(accesskit::ActionRequest) + Send>);
+        impl accesskit::ActionHandler for Act {
+            fn do_action(&mut self, request: accesskit::ActionRequest) {
+                (self.0)(request)
+            }
+        }
+        struct Deactivate(Box<dyn Fn() + Send>);
+        impl accesskit::DeactivationHandler for Deactivate {
+            fn deactivate_accessibility(&mut self) {
+                (self.0)()
+            }
+        }
+        let gpui::A11yCallbacks {
+            activation,
+            action,
+            deactivation,
+        } = callbacks;
+        *self.0.adapter.borrow_mut() = crate::platform::with_active_event_loop(|event_loop| {
+            accesskit_winit::Adapter::with_direct_handlers(
+                event_loop,
+                &self.0.window,
+                Activate(activation),
+                Act(action),
+                Deactivate(deactivation),
+            )
+        });
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    fn a11y_tree_update(&self, update: accesskit::TreeUpdate) {
+        if let Some(adapter) = self.0.adapter.borrow_mut().as_mut() {
+            adapter.update_if_active(|| update);
+        }
+    }
+    fn set_bounds(&mut self, bounds: Bounds<Pixels>, _display: Option<gpui::DisplayId>) {
+        if !self.is_fullscreen() {
+            self.0.window.set_outer_position(LogicalPosition::new(
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+            ));
+            self.resize(bounds.size);
+        }
+    }
     fn bounds(&self) -> Bounds<Pixels> {
         let scale_factor = self.0.state.borrow().scale_factor;
         let origin = self
@@ -889,7 +1157,26 @@ impl PlatformWindow for WinitWindow {
     }
 
     fn capslock(&self) -> Capslock {
-        Capslock::default()
+        // winit reports modifiers but not lock keys.
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL};
+            // SAFETY: reads this thread's keyboard state.
+            Capslock {
+                on: unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0,
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+            Capslock {
+                on: NSEvent::modifierFlags_class().contains(NSEventModifierFlags::CapsLock),
+            }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            Capslock::default()
+        }
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
@@ -900,6 +1187,73 @@ impl PlatformWindow for WinitWindow {
         self.0.state.borrow_mut().input_handler.take()
     }
 
+    #[cfg(target_os = "macos")]
+    fn prompt(
+        &self,
+        level: PromptLevel,
+        msg: &str,
+        detail: Option<&str>,
+        answers: &[PromptButton],
+    ) -> Option<oneshot::Receiver<usize>> {
+        use block2::RcBlock;
+        use objc2_app_kit::{NSAlert, NSAlertStyle};
+        use objc2_foundation::NSString;
+
+        let mtm = objc2::MainThreadMarker::new()?;
+        let window = self.0.ns_window()?;
+        // As in the native backend: Return keeps the first button and Escape
+        // the cancel button, and Space starts on the last other button, so
+        // every button of "Save / Don't Save / Cancel" is reachable.
+        let initial_focus = answers
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, answer)| !answer.is_cancel())
+            .map(|(index, _)| index)
+            .filter(|&index| index > 0);
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(match level {
+            PromptLevel::Critical => NSAlertStyle::Critical,
+            PromptLevel::Warning => NSAlertStyle::Warning,
+            PromptLevel::Info => NSAlertStyle::Informational,
+        });
+        alert.setMessageText(&NSString::from_str(msg));
+        if let Some(detail) = detail {
+            alert.setInformativeText(&NSString::from_str(detail));
+        }
+        for (index, answer) in answers.iter().enumerate() {
+            let button = alert.addButtonWithTitle(&NSString::from_str(answer.label()));
+            button.setTag(index as isize);
+            if answer.is_cancel() {
+                button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+            } else if Some(index) == initial_focus {
+                alert.window().setInitialFirstResponder(Some(&button));
+            }
+        }
+        let (done_tx, done_rx) = oneshot::channel();
+        let done_tx = std::cell::Cell::new(Some(done_tx));
+        let handler = RcBlock::new(move |answer: isize| {
+            if let (Some(done_tx), Ok(answer)) = (done_tx.take(), usize::try_from(answer)) {
+                done_tx.send(answer).ok();
+            }
+        });
+        // Begin the sheet from the executor, outside of the app update that
+        // asked for it.
+        if let Some(platform) = self.0.platform.upgrade() {
+            platform
+                .foreground_executor
+                .spawn(async move {
+                    alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
+                })
+                .detach();
+        }
+        Some(done_rx)
+    }
+
+    // The native Windows backend's task dialogs need Common Controls 6, which
+    // only a manifest provides, and Linux has no native prompts. GPUI draws
+    // its own prompts instead.
+    #[cfg(not(target_os = "macos"))]
     fn prompt(
         &self,
         _level: PromptLevel,
@@ -907,7 +1261,6 @@ impl PlatformWindow for WinitWindow {
         _detail: Option<&str>,
         _answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>> {
-        // Fall back to GPUI's in-window prompts.
         None
     }
 
@@ -1122,7 +1475,15 @@ impl PlatformWindow for WinitWindow {
         self.0.window.set_document_edited(edited)
     }
     #[cfg(target_os = "macos")]
-    fn set_document_path(&self, _path: Option<&std::path::Path>) {}
+    fn set_document_path(&self, path: Option<&std::path::Path>) {
+        if let Some(window) = self.0.ns_window() {
+            window.setRepresentedFilename(&objc2_foundation::NSString::from_str(
+                &path
+                    .unwrap_or_else(|| std::path::Path::new(""))
+                    .to_string_lossy(),
+            ));
+        }
+    }
     #[cfg(target_os = "macos")]
     fn toggle_simple_fullscreen(&self) {
         use winit::platform::macos::WindowExtMacOS as _;
@@ -1138,37 +1499,131 @@ impl PlatformWindow for WinitWindow {
     #[cfg(target_os = "macos")]
     fn set_traffic_light_position(&self, _position: Point<Pixels>) {}
     #[cfg(target_os = "macos")]
-    fn show_character_palette(&self) {}
+    fn show_character_palette(&self) {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSApplication::sharedApplication(mtm).orderFrontCharacterPalette(None);
+        }
+    }
     #[cfg(target_os = "macos")]
     fn tabbed_windows(&self) -> Option<Vec<gpui::SystemWindowTab>> {
-        None
+        let tabs = self.0.ns_window()?.tabbedWindows()?;
+        let windows = self.0.platform.upgrade()?.live_windows();
+        Some(
+            tabs.iter()
+                .filter_map(|tab| {
+                    let inner = windows.iter().find(|w| {
+                        w.ns_window()
+                            .is_some_and(|native| std::ptr::eq(&*native, &*tab))
+                    })?;
+                    Some(gpui::SystemWindowTab::new(
+                        tab.title().to_string().into(),
+                        inner.handle,
+                    ))
+                })
+                .collect(),
+        )
     }
     #[cfg(target_os = "macos")]
     fn tab_bar_visible(&self) -> bool {
-        false
+        self.0
+            .ns_window()
+            .and_then(|w| w.tabGroup())
+            .is_some_and(|group| group.isTabBarVisible())
     }
     #[cfg(target_os = "macos")]
-    fn on_move_tab_to_new_window(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_move_tab_to_new_window(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().move_tab_to_new_window = Some(callback);
+    }
     #[cfg(target_os = "macos")]
-    fn on_merge_all_windows(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_merge_all_windows(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().merge_all_windows = Some(callback);
+    }
     #[cfg(target_os = "macos")]
-    fn on_select_previous_tab(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_select_previous_tab(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().select_previous_tab = Some(callback);
+    }
     #[cfg(target_os = "macos")]
-    fn on_select_next_tab(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_select_next_tab(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().select_next_tab = Some(callback);
+    }
     #[cfg(target_os = "macos")]
-    fn on_toggle_tab_bar(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_toggle_tab_bar(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().toggle_tab_bar = Some(callback);
+    }
     #[cfg(target_os = "macos")]
-    fn merge_all_windows(&self) {}
+    fn merge_all_windows(&self) {
+        if let Some(window) = self.0.ns_window() {
+            window.mergeAllWindows(None);
+        }
+    }
     #[cfg(target_os = "macos")]
-    fn move_tab_to_new_window(&self) {}
+    fn move_tab_to_new_window(&self) {
+        if let Some(window) = self.0.ns_window() {
+            window.moveTabToNewWindow(None);
+        }
+    }
     #[cfg(target_os = "macos")]
-    fn toggle_window_tab_overview(&self) {}
+    fn toggle_window_tab_overview(&self) {
+        if let Some(window) = self.0.ns_window() {
+            window.toggleTabOverview(None);
+        }
+    }
     #[cfg(target_os = "macos")]
     fn set_tabbing_identifier(&self, identifier: Option<String>) {
         use winit::platform::macos::WindowExtMacOS as _;
+        // Like the native backend, windows only tab automatically while they
+        // have an identifier.
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(identifier.is_some(), mtm);
+        }
         self.0
             .window
             .set_tabbing_identifier(identifier.as_deref().unwrap_or_default());
+    }
+
+    #[cfg(target_os = "macos")]
+    fn titlebar_double_click(&self, is_resizable: bool, is_minimizable: bool) {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        if self.is_simple_fullscreen() {
+            return;
+        }
+        let Some(window) = self.0.ns_window() else {
+            return;
+        };
+        // The action the user chose for double-clicking titlebars, in the
+        // global domain the standard defaults search.
+        let action = NSUserDefaults::standardUserDefaults()
+            .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
+            .map(|action| action.to_string());
+        let Some(platform) = self.0.platform.upgrade() else {
+            return;
+        };
+        platform
+            .foreground_executor
+            .spawn(async move {
+                match action.as_deref() {
+                    Some("None") => {}
+                    Some("Minimize") if is_minimizable => window.miniaturize(None),
+                    Some("Minimize") => {}
+                    // "Maximize", "Fill" and the default all zoom.
+                    _ if is_resizable => window.zoom(None),
+                    _ => {}
+                }
+            })
+            .detach();
+    }
+
+    fn play_system_bell(&self) {
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::{
+                System::Diagnostics::Debug::MessageBeep, UI::WindowsAndMessaging::MB_OK,
+            };
+            // SAFETY: plays the default system sound asynchronously.
+            unsafe { MessageBeep(MB_OK) }.ok();
+        }
+        #[cfg(target_os = "macos")]
+        objc2_app_kit::NSBeep();
     }
 
     fn window_decorations(&self) -> Decorations {
@@ -1209,4 +1664,38 @@ impl PlatformWindow for WinitWindow {
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.0.state.borrow().renderer.gpu_specs()
     }
+}
+
+// Resolve the two axes independently in physical desktop coordinates. Only
+// local offsets scale with DPI, never the monitor's desktop origin.
+fn popup_axis(
+    origin: i32,
+    scale: f64,
+    (start, extent, anchor): (Pixels, Pixels, f64),
+    (length, gravity, offset): (Pixels, f64, Pixels),
+    monitor: Option<(i32, u32)>,
+    [flip, slide, resize]: [bool; 3],
+) -> (i32, u32) {
+    let physical = |p: Pixels| f64::from(f32::from(p)) * scale;
+    let mut length = physical(length).round().max(1.);
+    let base = f64::from(origin) + physical(start) + physical(offset);
+    let at = |a: f64, g: f64| base + physical(extent) * a - length * g;
+    let mut pos = at(anchor, gravity);
+    if let Some((min, width)) = monitor {
+        let min = f64::from(min);
+        let max = min + f64::from(width);
+        let fits = |p: f64| p >= min && p + length <= max;
+        if flip && !fits(pos) && fits(at(1. - anchor, 1. - gravity)) {
+            pos = at(1. - anchor, 1. - gravity);
+        }
+        if slide {
+            pos = pos.clamp(min, (max - length).max(min));
+        }
+        if resize {
+            let end = (pos + length).min(max);
+            pos = pos.max(min);
+            length = (end - pos).max(1.);
+        }
+    }
+    (pos.round() as i32, length as u32)
 }
