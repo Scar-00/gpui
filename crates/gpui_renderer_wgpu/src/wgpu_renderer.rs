@@ -998,7 +998,7 @@ impl WgpuRendererCore {
                 &[Some(wgpu::ColorTargetState {
                     format: surface_format,
                     blend: Some(subpixel_blend),
-                    write_mask: wgpu::ColorWrites::COLOR,
+                    write_mask: wgpu::ColorWrites::ALL,
                 })],
                 false,
                 subpixel_module,
@@ -3281,6 +3281,57 @@ mod tests {
         let expected = (hits * 255 / 10000) as u8;
         let actual = image.pixels()[34][2];
         assert!(actual.abs_diff(expected) < 5, "{actual} vs {expected}");
+        Ok(())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn subpixel_alpha_tracks_the_most_covered_channel() -> anyhow::Result<()> {
+        use gpui::{AtlasKey, DevicePixels, PlatformAtlas, Scene, size};
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        if !renderer.core.dual_source_blending {
+            return Ok(());
+        }
+        let dimensions = size(DevicePixels(2), DevicePixels(1));
+        let key = AtlasKey::Glyph(gpui::RenderGlyphParams {
+            font_id: gpui::FontId(0),
+            glyph_id: gpui::GlyphId(0),
+            font_size: gpui::px(10.),
+            subpixel_variant: Point::default(),
+            scale_factor: 1.,
+            is_emoji: false,
+            subpixel_rendering: true,
+            dilation: 0,
+        });
+        let tile = renderer
+            .core
+            .atlas
+            .get_or_insert_with(key, &mut || {
+                Ok(Some((
+                    dimensions,
+                    std::borrow::Cow::Owned(vec![0, 0, 0, 255, 255, 0, 0, 255]),
+                )))
+            })?
+            .unwrap();
+        let bounds = Bounds::new(Point::default(), size(2.0.into(), 1.0.into()));
+        let mut scene = Scene::default();
+        scene.insert_primitive(SubpixelSprite {
+            order: 0,
+            pad: 0,
+            tile,
+            bounds,
+            content_mask: ContentMask { bounds },
+            color: gpui::hsla(0., 0., 1., 0.5),
+            transformation: Default::default(),
+        });
+        scene.finish();
+        renderer.ensure_render_target(dimensions)?;
+        let view = &renderer.render_target.as_ref().unwrap().view;
+        renderer
+            .core
+            .render_frame(&scene, view, dimensions, wgpu::Color::TRANSPARENT, None)?;
+        let image = renderer.read_image()?;
+        assert_eq!(image.pixels()[0][3], 0);
+        assert!(image.pixels()[1][3].abs_diff(128) <= 1);
         Ok(())
     }
 }

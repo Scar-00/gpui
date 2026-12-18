@@ -24,7 +24,10 @@ fn fs_subpixel_sprite(input: MonoSpriteVarying) -> SubpixelSpriteFragmentOutput 
     }
 
     var out = SubpixelSpriteFragmentOutput();
-    out.foreground = vec4<f32>(input.color.rgb, 1.0);
-    out.alpha = vec4<f32>(input.color.a * alpha_corrected, 1.0);
+    // Bound every premultiplied channel when compositing a transparent layer.
+    let coverage = input.color.a * alpha_corrected;
+    let opacity = max(coverage.r, max(coverage.g, coverage.b));
+    out.foreground = vec4<f32>(input.color.rgb, opacity);
+    out.alpha = vec4<f32>(coverage, opacity);
     return out;
 }
