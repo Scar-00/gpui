@@ -85,17 +85,19 @@ fn read_pixel(p:vec2<i32>) -> vec4<f32> {
     let p=vec2<i32>(position.xy);
     let color=textureLoad(source,p,0);
     let mode=u32(params.options.x);
-    if mode==5u || mode==6u {
+    if mode==12u {return vec4<f32>(color.rgb/max(color.a,0.00001),color.a);}
+    if mode==5u || mode==6u || mode==13u {
         let c=gradient_fill(position.xy);
         if mode==6u {return vec4<f32>(color.rgb,color.a*c.a);}
-        return vec4<f32>(c.rgb/max(c.a,0.00001),c.a);
+        return vec4<f32>(c.rgb/max(c.a,0.00001),select(c.a,c.a*color.a,mode==13u));
     }
     if mode==7u {
         let m=mat4x4<f32>(params.rows[0],params.rows[1],params.rows[2],params.rows[3]);
         return color*m+params.bias;
     }
     if mode==8u {
-        var hash=u32(p.x)*1664525u+u32(p.y)*1013904223u+bitcast<u32>(params.options.z);
+        let cell = vec2<u32>(position.xy / params.options.w);
+        var hash=cell.x*1664525u+cell.y*1013904223u+bitcast<u32>(params.options.z);
         hash=(hash^(hash>>16u))*2246822519u;
         let noise=(f32(hash&65535u)/65535.0-0.5)*params.options.y;
         return vec4<f32>(color.rgb+noise,color.a);

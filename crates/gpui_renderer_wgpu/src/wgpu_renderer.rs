@@ -225,8 +225,7 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
-    /// Read by the headless renderer to create its render target.
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+    effects: Option<crate::WgpuEffects>,
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
 }
@@ -1352,7 +1351,7 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
-            #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+            effects: None,
             target_format,
             max_texture_size,
         }
@@ -1367,6 +1366,7 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
+        self.target_format = surface_format;
         self.resources.pipelines = Self::create_pipelines(
             &self.resources.device,
             &self.resources.bind_group_layouts,
@@ -1399,6 +1399,39 @@ impl WgpuRendererCore {
             "render target size {size:?} exceeds maximum texture dimension {}",
             self.max_texture_size
         );
+
+        // Keep child outputs alive until the parent has resolved its sprite bindings.
+        let mut outputs = Vec::with_capacity(scene.isolated.len());
+        for (child, descriptor) in &scene.isolated {
+            let group = descriptor
+                .downcast_ref::<crate::effects::Group>()
+                .context("unknown isolated scene")?;
+            let context = crate::WgpuContextHandle(
+                self.atlas
+                    .context
+                    .borrow()
+                    .clone()
+                    .context("missing atlas context")?,
+            );
+            let input = crate::WgpuRenderTarget::with_format(&context, size, self.target_format);
+            self.render_frame(child, input.view(), size, wgpu::Color::TRANSPARENT, None)?;
+            let effects = self
+                .effects
+                .get_or_insert_with(|| crate::WgpuEffects::new(&context));
+            let output = effects.run(&input, &group.filters, None, Some(group.region))?;
+            self.atlas
+                .external
+                .borrow_mut()
+                .views
+                .retain(|_, view| view.strong_count() > 0);
+            self.atlas
+                .external
+                .borrow_mut()
+                .views
+                .insert(group.id, Arc::downgrade(&output.view));
+            self.resources.atlas_texture_bind_groups.remove(&group.id);
+            outputs.push(output);
+        }
 
         self.atlas.before_frame();
 

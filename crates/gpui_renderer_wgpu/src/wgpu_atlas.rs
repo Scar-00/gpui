@@ -50,8 +50,8 @@ struct ReclaimPollState {
 }
 
 pub struct WgpuAtlas {
-    context: RefCell<Option<WgpuContext>>,
-    external: RefCell<custom_gpu::ExternalTextures>,
+    pub(crate) context: RefCell<Option<WgpuContext>>,
+    pub(crate) external: RefCell<custom_gpu::ExternalTextures>,
     state: RefCell<AtlasState<WgpuAtlasTextures>>,
     glyphs_invalidated: AtlasInvalidationFlag,
 }

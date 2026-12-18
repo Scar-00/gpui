@@ -79,6 +79,10 @@ struct Layer {
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    parent: Option<Box<Scene>>,
+    pub(crate) resources: Vec<Rc<dyn std::any::Any>>,
+    /// Child scenes whose renderer-specific output is sampled by a sprite in this scene.
+    pub isolated: Vec<(Scene, Rc<dyn std::any::Any>)>,
     /// Transient buffer holding primitives only while nested layers are open.
     layer_primitives: Vec<Primitive>,
     primitive_bounds: BoundsTree,
@@ -104,6 +108,9 @@ pub struct Scene {
 #[expect(missing_docs)]
 impl Scene {
     pub fn clear(&mut self) {
+        self.parent = None;
+        self.isolated.clear();
+        self.resources.clear();
         self.layer_primitives.clear();
         self.native_view_paint_order.clear();
         self.primitive_bounds.clear();
@@ -133,12 +140,20 @@ impl Scene {
                     .min_frame_interval()
                     .unwrap_or_default()
             })
+            .chain(
+                self.isolated
+                    .iter()
+                    .filter_map(|(child, _)| child.animation_frame_interval()),
+            )
             .min()
     }
 
     /// Moves every animated sprite to its pose at `elapsed` time on the app's
     /// synced animation clock, without the scene being rebuilt.
     pub(crate) fn advance_animations(&mut self, elapsed: Duration) {
+        for (child, _) in &mut self.isolated {
+            child.advance_animations(elapsed);
+        }
         for animation in &self.animations {
             let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) else {
                 continue;
@@ -159,6 +174,18 @@ impl Scene {
             + self.polychrome_sprites.len()
             + self.surfaces.len()
             + self.native_views.len()
+    }
+
+    pub(crate) fn begin_isolation(&mut self) {
+        let parent = Box::new(std::mem::take(self));
+        self.parent = Some(parent);
+    }
+
+    pub(crate) fn end_isolation(&mut self, output: Rc<dyn std::any::Any>) {
+        let parent = self.parent.take().expect("unbalanced isolated paint");
+        let mut child = std::mem::replace(self, *parent);
+        child.finish();
+        self.isolated.push((child, output));
     }
 
     pub fn push_layer(&mut self) {
@@ -357,6 +384,18 @@ impl Scene {
                         self.push_layer();
                         operations = rest;
                     }
+                }
+                PaintOperation::KeepAlive(resource) => {
+                    self.resources.push(resource.clone());
+                    operations = rest;
+                }
+                PaintOperation::BeginIsolation => {
+                    self.begin_isolation();
+                    operations = rest;
+                }
+                PaintOperation::EndIsolation(output) => {
+                    self.end_isolation(output.clone());
+                    operations = rest;
                 }
                 PaintOperation::StartLayer => {
                     self.push_layer();
@@ -577,6 +616,9 @@ pub(crate) struct FlatLayerHeader {
 pub(crate) enum PaintOperation<C = ()> {
     Primitive(Primitive),
     AnimatedSprite(MonochromeSprite, SpriteAnimation),
+    KeepAlive(Rc<dyn std::any::Any>),
+    BeginIsolation,
+    EndIsolation(Rc<dyn std::any::Any>),
     StartLayer,
     FlatLayer(FlatLayerHeader),
     EndLayer,
@@ -1669,5 +1711,28 @@ mod tests {
         assert_eq!(nested.quads.len(), direct.quads.len());
         assert_eq!(nested.underlines.len(), direct.underlines.len());
         assert_eq!(nested.native_views.len(), direct.native_views.len());
+    }
+    #[test]
+    fn replay_isolates_nested_paint_inside_a_layer() {
+        let operations: [PaintOperation; 7] = [
+            PaintOperation::StartLayer,
+            PaintOperation::BeginIsolation,
+            PaintOperation::Primitive(quad(1.).into()),
+            PaintOperation::EndIsolation(Rc::new(42u32)),
+            PaintOperation::Primitive(quad(2.).into()),
+            PaintOperation::EndLayer,
+            PaintOperation::Primitive(quad(3.).into()),
+        ];
+        let mut scene = Scene::default();
+        for _ in 0..2 {
+            scene.replay_operations(&operations, &mut |_, _| unreachable!());
+            scene.finish();
+            assert_eq!(scene.quads.len(), 2);
+            assert_eq!(scene.isolated.len(), 1);
+            let (child, output) = &scene.isolated[0];
+            assert_eq!(child.quads.len(), 1);
+            assert_eq!(output.downcast_ref::<u32>(), Some(&42));
+            scene.clear();
+        }
     }
 }

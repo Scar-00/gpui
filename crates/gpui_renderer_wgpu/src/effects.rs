@@ -89,6 +89,7 @@ pub enum Filter {
     Grain {
         amount: f32,
         seed: u32,
+        cell_size: u32,
     },
     Blur(f32),
     DropShadow {
@@ -333,13 +334,23 @@ impl WgpuEffects {
         filters: &[Filter],
         backdrop: Option<(&WgpuRenderTarget, BlendMode)>,
     ) -> anyhow::Result<WgpuRenderTarget> {
+        self.run(source, filters, backdrop, None)
+    }
+
+    pub(crate) fn run(
+        &self,
+        source: &WgpuRenderTarget,
+        filters: &[Filter],
+        backdrop: Option<(&WgpuRenderTarget, BlendMode)>,
+        region: Option<[f32; 4]>,
+    ) -> anyhow::Result<WgpuRenderTarget> {
         let device = self.context.device();
         let size = source.size();
         for input in std::iter::once(source).chain(backdrop.map(|(target, _)| target)) {
             anyhow::ensure!(
                 input.device.as_ref() == device
                     && input.size() == size
-                    && input.format() == self.context.texture_format(),
+                    && (region.is_some() || input.format() == self.context.texture_format()),
                 "incompatible effect input"
             );
         }
@@ -390,7 +401,11 @@ impl WgpuEffects {
             };
         let mut current = source.clone();
         let mut params = [[0.0; 4]; 520];
-        params[0] = [0., 0., size.width.0 as f32, size.height.0 as f32];
+        params[0] = region.unwrap_or([0., 0., size.width.0 as f32, size.height.0 as f32]);
+        if region.is_some() {
+            params[1][0] = 12.;
+            current = draw(&current, &current, &params);
+        }
         for filter in filters {
             match filter {
                 Filter::Fill(g) | Filter::Mask(g) => {
@@ -402,7 +417,7 @@ impl WgpuEffects {
                     };
                     params[1] = [
                         if matches!(filter, Filter::Fill(_)) {
-                            5.
+                            if region.is_some() { 13. } else { 5. }
                         } else {
                             6.
                         },
@@ -424,8 +439,17 @@ impl WgpuEffects {
                         params[9 + 2 * i][0] = position;
                     }
                 }
-                Filter::Grain { amount, seed } => {
-                    params[1] = [8., *amount, f32::from_bits(*seed), 0.]
+                Filter::Grain {
+                    amount,
+                    seed,
+                    cell_size,
+                } => {
+                    params[1] = [
+                        8.,
+                        *amount,
+                        f32::from_bits(*seed),
+                        (*cell_size).max(1) as f32,
+                    ]
                 }
                 Filter::Blur(sigma) | Filter::DropShadow { sigma, .. } => {
                     anyhow::ensure!(sigma.is_finite() && *sigma <= 128., "invalid blur radius");
@@ -469,5 +493,97 @@ impl WgpuEffects {
         }
         self.context.queue().submit([encoder.finish()]);
         Ok(current)
+    }
+}
+
+use gpui::{
+    AnyElement, App, AtlasTextureId, Bounds, Element, ElementId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Window,
+};
+
+pub(crate) struct Group {
+    pub id: AtlasTextureId,
+    pub region: [f32; 4],
+    pub filters: Vec<Filter>,
+}
+
+/// Isolate the child and apply filters in paint order. Other renderers draw the child unchanged.
+pub fn filtered(child: impl IntoElement, filters: impl IntoIterator<Item = Filter>) -> Filtered {
+    Filtered {
+        child: child.into_any_element(),
+        filters: filters.into_iter().collect(),
+    }
+}
+pub struct Filtered {
+    child: AnyElement,
+    filters: Vec<Filter>,
+}
+impl Element for Filtered {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(atlas) =
+            (window.sprite_atlas() as &dyn std::any::Any).downcast_ref::<crate::WgpuAtlas>()
+        else {
+            return self.child.paint(window, cx);
+        };
+        if self.filters.is_empty() {
+            return self.child.paint(window, cx);
+        }
+        let id = atlas.external.borrow_mut().reserve();
+        let scale = window.scale_factor();
+        let b = bounds.scale(scale);
+        let region = [b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0];
+        let group = Group {
+            id,
+            region,
+            filters: std::mem::take(&mut self.filters),
+        };
+        let size = window.viewport_size();
+        window.paint_isolated(
+            std::rc::Rc::new(group),
+            gpui::AtlasTile {
+                texture_id: id,
+                tile_id: gpui::TileId(0),
+                padding: 0,
+                bounds: Bounds::new(Default::default(), size.to_device_pixels(scale)),
+            },
+            |window| self.child.paint(window, cx),
+        );
     }
 }

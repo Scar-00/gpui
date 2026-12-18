@@ -5760,13 +5760,56 @@ impl Window {
         Ok(())
     }
 
+    /// Record a child scene for the renderer to composite through a subsequent sprite.
+    /// The renderer owns the type of the output descriptor.
+    pub fn paint_isolated(
+        &mut self,
+        output: Rc<dyn std::any::Any>,
+        tile: AtlasTile,
+        paint: impl FnOnce(&mut Self),
+    ) {
+        self.invalidator.debug_assert_paint();
+        let root = self.rendered_frame.records.is_at_root();
+        if root {
+            self.rendered_frame.scene.begin_isolation();
+        } else {
+            self.rendered_frame.records.begin_isolation();
+        }
+        paint(self);
+        if root {
+            self.rendered_frame.scene.end_isolation(output);
+        } else {
+            self.rendered_frame.records.end_isolation(output);
+        }
+        // Descendants already painted with inherited opacity.
+        self.paint_tile(
+            Bounds::new(Point::default(), self.viewport_size()),
+            tile,
+            1.0,
+        );
+    }
+
     /// The atlas used to composite this window's sprites.
     pub fn sprite_atlas(&self) -> &dyn PlatformAtlas {
         self.sprite_atlas.as_ref()
     }
 
     /// Composite a tile supplied by this window's atlas during paint.
-    pub fn paint_atlas_tile(&mut self, bounds: Bounds<Pixels>, tile: AtlasTile) {
+    pub fn paint_atlas_tile(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        tile: AtlasTile,
+        resource: Rc<dyn std::any::Any>,
+    ) {
+        if self.rendered_frame.records.is_at_root() {
+            self.rendered_frame.scene.resources.push(resource);
+        } else {
+            self.rendered_frame.records.keep_alive(resource);
+        }
+        self.paint_tile(bounds, tile, self.element_opacity());
+    }
+
+    fn paint_tile(&mut self, bounds: Bounds<Pixels>, tile: AtlasTile, opacity: f32) {
         self.invalidator.debug_assert_paint();
         let bounds = self.snap_bounds(bounds);
         let content_mask = self.snapped_content_mask();
@@ -5781,7 +5824,7 @@ impl Window {
             content_mask,
             corner_radii: Corners::default(),
             tile,
-            opacity: self.element_opacity(),
+            opacity,
         });
     }
 

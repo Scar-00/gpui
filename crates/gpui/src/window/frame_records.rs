@@ -768,6 +768,34 @@ impl FrameRecords {
         Self::sparse_entry(&mut self.debug_bounds, self.current).push((selector, bounds));
     }
 
+    pub(crate) fn keep_alive(&mut self, resource: std::rc::Rc<dyn std::any::Any>) {
+        if let Some((id, layer)) = self.open_layers.last_mut()
+            && *id == self.current
+        {
+            layer.invalidate();
+        }
+        self.records[self.current]
+            .paint_operations
+            .push(PaintOperation::KeepAlive(resource));
+    }
+
+    pub(crate) fn begin_isolation(&mut self) {
+        if let Some((id, layer)) = self.open_layers.last_mut()
+            && *id == self.current
+        {
+            layer.invalidate();
+        }
+        self.records[self.current]
+            .paint_operations
+            .push(PaintOperation::BeginIsolation);
+    }
+
+    pub(crate) fn end_isolation(&mut self, output: std::rc::Rc<dyn std::any::Any>) {
+        self.records[self.current]
+            .paint_operations
+            .push(PaintOperation::EndIsolation(output));
+    }
+
     pub(crate) fn push_layer(&mut self) {
         let current = self.current;
         if let Some((record_id, outer)) = self.open_layers.last_mut()
