@@ -206,6 +206,7 @@ impl WinitWindow {
 }
 
 fn window_attributes(params: &WindowParams) -> Result<winit::window::WindowAttributes> {
+    let bounds = params.window_bounds.get_bounds();
     let titlebar = params.titlebar.as_ref();
     let mut attributes = winit::window::Window::default_attributes()
         .with_title(
@@ -215,17 +216,25 @@ fn window_attributes(params: &WindowParams) -> Result<winit::window::WindowAttri
                 .unwrap_or_default(),
         )
         .with_inner_size(LogicalSize::new(
-            f32::from(params.window_bounds.get_bounds().size.width),
-            f32::from(params.window_bounds.get_bounds().size.height),
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
         ))
         .with_position(LogicalPosition::new(
-            f32::from(params.window_bounds.get_bounds().origin.x),
-            f32::from(params.window_bounds.get_bounds().origin.y),
+            f32::from(bounds.origin.x),
+            f32::from(bounds.origin.y),
         ))
         .with_resizable(params.is_resizable)
         .with_visible(params.show)
         .with_active(params.focus);
 
+    match params.window_bounds {
+        WindowBounds::Windowed(_) => {}
+        WindowBounds::Maximized(_) => attributes = attributes.with_maximized(true),
+        WindowBounds::Fullscreen(_) => {
+            attributes =
+                attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
+        }
+    }
     let mut buttons = WindowButtons::CLOSE;
     if params.is_resizable {
         buttons |= WindowButtons::MAXIMIZE;
@@ -267,8 +276,8 @@ fn window_attributes(params: &WindowParams) -> Result<winit::window::WindowAttri
             attributes = attributes.with_window_level(WindowLevel::AlwaysOnTop);
         }
         WindowKind::AnchoredPopup(_) => return Err(PopupNotSupportedError.into()),
-        #[allow(unreachable_patterns)]
-        _ => anyhow::bail!("this window kind is not supported by the winit platform"),
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        WindowKind::LayerShell(_) => anyhow::bail!("winit does not expose layer-shell windows"),
     }
 
     // A transparent titlebar means the app draws its own. macOS can keep the
@@ -1020,6 +1029,7 @@ impl PlatformWindow for WinitWindow {
         self.0.callbacks.borrow_mut().should_close = Some(callback);
     }
 
+    #[cfg(target_os = "windows")]
     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
         self.0.callbacks.borrow_mut().hit_test_window_control = Some(callback);
     }
@@ -1086,6 +1096,79 @@ impl PlatformWindow for WinitWindow {
             }
             _ => windows::Win32::Foundation::HWND::default(),
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn request_decorations(&self, decorations: gpui::WindowDecorations) {
+        self.0
+            .window
+            .set_decorations(decorations == gpui::WindowDecorations::Server);
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn map_window(&mut self) -> Result<()> {
+        self.0.window.set_visible(true);
+        Ok(())
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn set_exclusive_zone(&self, _zone: Pixels) {}
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn set_exclusive_edge(&self, _edge: gpui::layer_shell::Anchor) {}
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn set_client_corner_radii(&self, _radii: gpui::Corners<Pixels>) {}
+
+    #[cfg(target_os = "macos")]
+    fn set_edited(&mut self, edited: bool) {
+        use winit::platform::macos::WindowExtMacOS as _;
+        self.0.window.set_document_edited(edited)
+    }
+    #[cfg(target_os = "macos")]
+    fn set_document_path(&self, _path: Option<&std::path::Path>) {}
+    #[cfg(target_os = "macos")]
+    fn toggle_simple_fullscreen(&self) {
+        use winit::platform::macos::WindowExtMacOS as _;
+        self.0
+            .window
+            .set_simple_fullscreen(!self.is_simple_fullscreen());
+    }
+    #[cfg(target_os = "macos")]
+    fn is_simple_fullscreen(&self) -> bool {
+        use winit::platform::macos::WindowExtMacOS as _;
+        self.0.window.simple_fullscreen()
+    }
+    #[cfg(target_os = "macos")]
+    fn set_traffic_light_position(&self, _position: Point<Pixels>) {}
+    #[cfg(target_os = "macos")]
+    fn show_character_palette(&self) {}
+    #[cfg(target_os = "macos")]
+    fn tabbed_windows(&self) -> Option<Vec<gpui::SystemWindowTab>> {
+        None
+    }
+    #[cfg(target_os = "macos")]
+    fn tab_bar_visible(&self) -> bool {
+        false
+    }
+    #[cfg(target_os = "macos")]
+    fn on_move_tab_to_new_window(&self, _callback: Box<dyn FnMut()>) {}
+    #[cfg(target_os = "macos")]
+    fn on_merge_all_windows(&self, _callback: Box<dyn FnMut()>) {}
+    #[cfg(target_os = "macos")]
+    fn on_select_previous_tab(&self, _callback: Box<dyn FnMut()>) {}
+    #[cfg(target_os = "macos")]
+    fn on_select_next_tab(&self, _callback: Box<dyn FnMut()>) {}
+    #[cfg(target_os = "macos")]
+    fn on_toggle_tab_bar(&self, _callback: Box<dyn FnMut()>) {}
+    #[cfg(target_os = "macos")]
+    fn merge_all_windows(&self) {}
+    #[cfg(target_os = "macos")]
+    fn move_tab_to_new_window(&self) {}
+    #[cfg(target_os = "macos")]
+    fn toggle_window_tab_overview(&self) {}
+    #[cfg(target_os = "macos")]
+    fn set_tabbing_identifier(&self, identifier: Option<String>) {
+        use winit::platform::macos::WindowExtMacOS as _;
+        self.0
+            .window
+            .set_tabbing_identifier(identifier.as_deref().unwrap_or_default());
     }
 
     fn window_decorations(&self) -> Decorations {

@@ -9,6 +9,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::TextureFormat;
 
+/// Additional capabilities to request on every GPUI device, including after recovery.
+#[derive(Clone, Debug, Default)]
+pub struct WgpuDeviceRequirements {
+    pub features: wgpu::Features,
+    pub limits: Option<wgpu::Limits>,
+}
+
+static DEVICE_REQUIREMENTS: std::sync::OnceLock<WgpuDeviceRequirements> =
+    std::sync::OnceLock::new();
+
+impl WgpuDeviceRequirements {
+    /// Configure once before GPUI creates its first device, including headless and web devices.
+    pub fn install(self) -> anyhow::Result<()> {
+        DEVICE_REQUIREMENTS
+            .set(self)
+            .map_err(|_| anyhow::anyhow!("GPUI device requirements already initialized"))
+    }
+}
+
 #[derive(Clone)]
 pub struct WgpuContext {
     pub instance: wgpu::Instance,
@@ -432,7 +451,8 @@ impl WgpuContext {
             .features()
             .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
 
-        let mut required_features = wgpu::Features::empty();
+        let requirements = DEVICE_REQUIREMENTS.get_or_init(WgpuDeviceRequirements::default);
+        let mut required_features = requirements.features;
         // Lets benchmarks measure frames on the GPU when the adapter supports it.
         #[cfg(feature = "bench-support")]
         {
@@ -454,9 +474,12 @@ impl WgpuContext {
         } else {
             wgpu::Limits::downlevel_defaults()
         };
-        let required_limits = base_limits
+        let mut required_limits = base_limits
             .using_resolution(adapter.limits())
             .using_alignment(adapter.limits());
+        if let Some(limits) = &requirements.limits {
+            required_limits = required_limits.or_better_values_from(limits);
+        }
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -481,7 +504,12 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
-        Self::instance_with_backends(display, wgpu::Backends::VULKAN | wgpu::Backends::GL)
+        let backends = cfg_select! {
+            target_vendor = "apple" => wgpu::Backends::METAL,
+            target_os = "windows" => wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::GL,
+            _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        };
+        Self::instance_with_backends(display, backends)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -526,7 +554,7 @@ impl WgpuContext {
     where
         W: raw_window_handle::HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
-        if Self::device_id_filter().is_none() {
+        if !cfg!(target_vendor = "apple") && Self::device_id_filter().is_none() {
             let vulkan = Self::instance_with_backends(
                 Some(Box::new(window.clone())),
                 wgpu::Backends::VULKAN,

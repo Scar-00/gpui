@@ -27,7 +27,6 @@ android-game-activity = ["winit/android-game-activity"]
 gpui.workspace = true
 gpui_renderer_wgpu.workspace = true
 anyhow.workspace = true
-
 futures.workspace = true
 log.workspace = true
 parking_lot.workspace = true
@@ -43,6 +42,11 @@ arboard = { version = "3.6", optional = true, default-features = false, features
 ] }
 open = "5.2.0"
 rfd = { version = "0.17", optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+# winit enables both display protocols. Keep the PlatformWindow trait in sync
+# even when applications also depend on a native Linux backend.
+gpui = { workspace = true, features = ["x11", "wayland"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation"] }

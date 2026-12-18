@@ -65,6 +65,13 @@ pub struct WinitDispatcher {
     main_thread_id: thread::ThreadId,
 }
 
+impl Drop for WinitDispatcher {
+    fn drop(&mut self) {
+        self.timers.state.lock().stopped = true;
+        self.timers.condvar.notify_all();
+    }
+}
+
 impl WinitDispatcher {
     pub(crate) fn new(
         waker: Arc<MainThreadWaker>,
@@ -161,6 +168,7 @@ struct TimerQueue {
 
 #[derive(Default)]
 struct TimerQueueState {
+    stopped: bool,
     heap: BinaryHeap<TimerEntry>,
     next_seq: u64,
 }
@@ -207,7 +215,7 @@ impl TimerQueue {
 
     fn run(&self) {
         let mut state = self.state.lock();
-        loop {
+        while !state.stopped {
             let Some(entry) = state.heap.peek() else {
                 self.condvar.wait(&mut state);
                 continue;

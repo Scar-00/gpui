@@ -659,6 +659,20 @@ impl Platform for WinitPlatform {
     }
 
     #[cfg(target_os = "macos")]
+    fn set_activation_policy(&self, _policy: gpui::ActivationPolicy) {}
+    #[cfg(target_os = "macos")]
+    fn hide(&self) {
+        use winit::platform::macos::ActiveEventLoopExtMacOS as _;
+        with_active_event_loop(|event_loop| event_loop.hide_application());
+    }
+    #[cfg(target_os = "macos")]
+    fn hide_other_apps(&self) {
+        use winit::platform::macos::ActiveEventLoopExtMacOS as _;
+        with_active_event_loop(|event_loop| event_loop.hide_other_applications());
+    }
+    #[cfg(target_os = "macos")]
+    fn unhide_other_apps(&self) {}
+    #[cfg(target_os = "macos")]
     fn read_from_find_pasteboard(&self) -> Option<ClipboardItem> {
         None
     }
